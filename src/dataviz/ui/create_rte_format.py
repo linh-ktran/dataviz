@@ -1,13 +1,14 @@
-import io
-import logging
-import zipfile
 from datetime import datetime
 
 import numpy as np
-import pandas as pd
 import streamlit as st
 
-logging.basicConfig(level=logging.INFO)
+from dataviz.logic.rte import (
+    DEFAULT_RTE_COLUMNS,
+    add_columns,
+    remove_columns,
+    to_rte_csv,
+)
 
 
 def rte_format_module():
@@ -28,21 +29,7 @@ def rte_format_module():
 
     # Initialize or fetch the list of columns stored in session_state
     if "list_rte_columns" not in st.session_state:
-        st.session_state.list_rte_columns = [
-            "F_Hz",
-            "N",
-            "P_MW",
-            "Psite_MW",
-            "Pc_MW",
-            "Alert_state",
-            "RPH_MW",
-            "RPB_MW",
-            "KH_MWperHz",
-            "KB_MWperHz",
-            "SoC_percent",
-            "RSB_MW",
-            "RSH_MW",
-        ]
+        st.session_state.list_rte_columns = list(DEFAULT_RTE_COLUMNS)
 
     # Add multiple RTE columns**
     add_new_columns = st.checkbox("Add New RTE Columns", value=False)
@@ -55,7 +42,7 @@ def rte_format_module():
                 col.strip() for col in new_col_names.split(",") if col.strip()
             ]
             if new_columns:
-                add_columns(new_columns)
+                add_columns_to_list(new_columns)
 
     # Remove multiple RTE columns**
     remove_columns = st.checkbox("Remove RTE Columns", value=False)
@@ -65,9 +52,8 @@ def rte_format_module():
             options=st.session_state.list_rte_columns,
             key="remove_cols",
         )
-        if st.button("Remove Columns"):
-            if cols_to_remove:
-                remove_columns_from_list(cols_to_remove)
+        if st.button("Remove Columns") and cols_to_remove:
+            remove_columns_from_list(cols_to_remove)
 
     # Helper function to select columns with NaN option
     def select_column(label, key):
@@ -136,10 +122,10 @@ def rte_format_module():
     else:
         data_to_display = df_rte
 
-    st.dataframe(data_to_display, use_container_width=True)
+    st.dataframe(data_to_display, width="stretch")
 
     # Download RTE data
-    rte_csv = df_rte.to_csv(index=False, sep=";").encode("utf-8")
+    rte_csv = to_rte_csv(df_rte)
     st.download_button(
         label="📥 Download RTE Data",
         data=rte_csv,
@@ -149,23 +135,21 @@ def rte_format_module():
     )
 
 
-def add_columns(new_columns):
-    """Helper function to add multiple columns to the list."""
-    for column_name in new_columns:
-        if column_name and column_name not in st.session_state.list_rte_columns:
-            st.session_state.list_rte_columns.append(column_name)
-            st.success(f"Added new column: {column_name}")
-        elif column_name in st.session_state.list_rte_columns:
-            st.warning(f"Column {column_name} already exists.")
+def add_columns_to_list(new_columns):
+    """Add column names to the session's RTE column list, reporting skipped ones."""
+    updated, skipped = add_columns(st.session_state.list_rte_columns, new_columns)
+    st.session_state.list_rte_columns = updated
+    for name in new_columns:
+        name = name.strip()
+        if name in skipped or not name:
+            st.warning(f"Column '{name}' is empty or already exists.")
         else:
-            st.error("Column name cannot be empty.")
+            st.success(f"Added new column: {name}")
 
 
 def remove_columns_from_list(columns_to_remove):
-    """Helper function to remove multiple columns from the list."""
-    for column_name in columns_to_remove:
-        if column_name in st.session_state.list_rte_columns:
-            st.session_state.list_rte_columns.remove(column_name)
-            st.success(f"Removed column: {column_name}")
-        else:
-            st.warning(f"Column {column_name} not found.")
+    """Remove column names from the session's RTE column list."""
+    st.session_state.list_rte_columns = remove_columns(
+        st.session_state.list_rte_columns, columns_to_remove
+    )
+    st.success(f"Removed column(s): {', '.join(columns_to_remove)}")

@@ -1,4 +1,3 @@
-import logging
 from datetime import datetime
 
 import pandas as pd
@@ -6,7 +5,8 @@ import plotly.express as px
 import plotly.io as pio
 import streamlit as st
 
-logging.basicConfig(level=logging.INFO)
+from dataviz.logic.ramps import compute_ramp_traces
+from dataviz.ui.widgets import checkbox_group
 
 
 def plot_data_module():
@@ -47,57 +47,19 @@ def plot_data_module():
         and not st.session_state.combined_data.empty
     ):
         plot_key = "plot_1"
-        # if plot_key not in st.session_state:
-        #     st.session_state[plot_key] = {}
-        if f"checkbox_states_{plot_key}" not in st.session_state:
-            st.session_state[f"checkbox_states_{plot_key}"] = {}
-        if f"select_all_clicked_{plot_key}" not in st.session_state:
-            st.session_state[f"select_all_clicked_{plot_key}"] = False
-
         st.subheader("Plot 1")
         combined_df = st.session_state.combined_data
         available_columns = list(combined_df.columns[1:])
 
         st.write("Select Data for Plot 1")
-
-        # Create the "Select All" checkbox
-        select_all = st.checkbox("Select All", key=f"select_all_{plot_key}")
-
-        # If Select All is clicked now but wasn't clicked before, check all individual checkboxes
-        if select_all and not st.session_state[f"select_all_clicked_{plot_key}"]:
-            for col in available_columns:
-                st.session_state[f"checkbox_states_{plot_key}"][col] = True
-            st.session_state[f"select_all_clicked_{plot_key}"] = True
-
-        # If Select All is unchecked and was previously clicked, uncheck all
-        elif not select_all and st.session_state[f"select_all_clicked_{plot_key}"]:
-            for col in available_columns:
-                st.session_state[f"checkbox_states_{plot_key}"][col] = False
-            st.session_state[f"select_all_clicked_{plot_key}"] = False
-
-        # Layout the checkboxes in multiple columns
-        num_columns = 3
-        columns = st.columns(num_columns)
-        selected_columns = []
-        if f"selected_columns_{plot_key}" not in st.session_state:
-            st.session_state[f"selected_columns_{plot_key}"] = []
-
-        for i, col in enumerate(available_columns):
-            column = columns[i % num_columns]
-            with column:
-                # Default state is False unless already set
-                if col not in st.session_state[f"checkbox_states_{plot_key}"]:
-                    st.session_state[f"checkbox_states_{plot_key}"][col] = False
-
-                checked = st.checkbox(
-                    col,
-                    value=st.session_state[f"checkbox_states_{plot_key}"][col],
-                    key=f"checkbox_{col}",
-                )
-                st.session_state[f"checkbox_states_{plot_key}"][col] = checked
-
-                if checked:
-                    selected_columns.append(col)
+        selected_columns, _ = checkbox_group(
+            {col: col for col in available_columns},
+            store=st.session_state.setdefault(f"checkbox_group_{plot_key}", {}),
+            select_all_label="Select All",
+            select_all_key=f"select_all_{plot_key}",
+            key_prefix=f"checkbox_{plot_key}_",
+        )
+        st.session_state.setdefault(f"selected_columns_{plot_key}", [])
 
         # Store selected columns in session state
         if st.button("Update selected data", key=f"update_button_{plot_key}"):
@@ -168,61 +130,29 @@ def plot_data_module():
                     key=f"ev_{i}",
                 )
 
-                # Compute Ramp Template
-                df_ramp = (
-                    combined_df.set_index("Time")
-                    .loc[ramp["start_time"] : ramp["end_time"]]
-                    .copy()
-                )
-                Pc = df_ramp[ramp["target_name"]]
-
-                if ramp["trend"] == "up":
-                    df_ramp["Pc+ev"] = Pc + ramp["ev"]
-                    df_ramp["Ptol"] = Pc.shift(freq="20s")
-                    df_ramp.loc[
-                        df_ramp.index < (df_ramp.index[0] + pd.Timedelta(seconds=20)),
-                        "Ptol",
-                    ] = Pc.iloc[0]
-                    df_ramp["Ptol-ev"] = df_ramp["Ptol"] - ramp["ev"]
-                    fig.add_scatter(
-                        x=df_ramp.index,
-                        y=df_ramp["Pc+ev"],
-                        mode="lines",
-                        name=f"Ramp {i + 1} Pc+ev",
-                        line=dict(dash="dash"),
+                try:
+                    traces = compute_ramp_traces(
+                        combined_df,
+                        ramp["target_name"],
+                        ramp["start_time"],
+                        ramp["end_time"],
+                        ramp["ev"],
+                        ramp["trend"],
                     )
+                except ValueError as e:
+                    st.sidebar.warning(f"Ramp {i + 1}: {e}")
+                    continue
+                for trace in traces:
                     fig.add_scatter(
-                        x=df_ramp.index,
-                        y=df_ramp["Ptol-ev"],
+                        x=trace.series.index,
+                        y=trace.series,
                         mode="lines",
-                        name=f"Ramp {i + 1} Ptol-ev",
-                        line=dict(dash="dot"),
-                    )
-                else:
-                    df_ramp["Pc-ev"] = Pc - ramp["ev"]
-                    df_ramp["Ptol"] = Pc.shift(freq="20s")
-                    df_ramp.loc[
-                        df_ramp.index < (df_ramp.index[0] + pd.Timedelta(seconds=20)),
-                        "Ptol",
-                    ] = Pc.iloc[0]
-                    df_ramp["Ptol+ev"] = df_ramp["Ptol"] + ramp["ev"]
-                    fig.add_scatter(
-                        x=df_ramp.index,
-                        y=df_ramp["Pc-ev"],
-                        mode="lines",
-                        name=f"Ramp {i + 1} Pc-ev",
-                        line=dict(dash="dash"),
-                    )
-                    fig.add_scatter(
-                        x=df_ramp.index,
-                        y=df_ramp["Ptol+ev"],
-                        mode="lines",
-                        name=f"Ramp {i + 1} Ptol+ev",
-                        line=dict(dash="dot"),
+                        name=f"Ramp {i + 1} {trace.name}",
+                        line=dict(dash=trace.dash),
                     )
 
             fig.update_layout(template="plotly_white", height=500, width=1000)
-            st.plotly_chart(fig, use_container_width=True)
+            st.plotly_chart(fig, width="stretch")
 
             # Generate HTML for the plot
             html_plot = pio.to_html(fig, full_html=True, include_plotlyjs="cdn")
@@ -240,62 +170,22 @@ def plot_data_module():
             st.info("Select at least one data to plot.")
 
         # More plots
-        for plot_id, plot_selection in enumerate(st.session_state.plots):
+        for plot_id, _ in enumerate(st.session_state.plots):
             plot_key = f"plot_{plot_id + 2}"
-            check_key_prefix = f"checkbox_{plot_key}"
-            select_all_key = f"select_all_{plot_key}"
-            checkbox_states_key = f"checkbox_states_{plot_key}"
-            select_all_clicked_key = f"select_all_clicked_{plot_key}"
             selected_columns_key = f"selected_columns_{plot_key}"
 
-            # Initialize session state for the plot
             if plot_key not in st.session_state:
                 st.session_state[plot_key] = {}
 
-            if checkbox_states_key not in st.session_state:
-                st.session_state[checkbox_states_key] = {}
-
-            if select_all_clicked_key not in st.session_state:
-                st.session_state[select_all_clicked_key] = False
-
             st.subheader(f"Plot {plot_id + 2}")
-
-            # Select All checkbox
-            select_all = st.checkbox("Select All", key=select_all_key)
-
-            # When Select All is clicked (and not clicked before), check all checkboxes
-            if select_all and not st.session_state[select_all_clicked_key]:
-                for col in available_columns:
-                    st.session_state[checkbox_states_key][col] = True
-                st.session_state[select_all_clicked_key] = True
-
-            # If Select All is unchecked and was previously clicked, uncheck all
-            elif not select_all and st.session_state[select_all_clicked_key]:
-                for col in available_columns:
-                    st.session_state[checkbox_states_key][col] = False
-                st.session_state[select_all_clicked_key] = False
-
-            # Create checkboxes in columns
-            num_columns = 3
-            columns = st.columns(num_columns)
-            selected_columns = []
-            if selected_columns_key not in st.session_state:
-                st.session_state[selected_columns_key] = []
-
-            for i, col in enumerate(available_columns):
-                column = columns[i % num_columns]
-                with column:
-                    if col not in st.session_state[checkbox_states_key]:
-                        st.session_state[checkbox_states_key][col] = False
-
-                    checked = st.checkbox(
-                        col,
-                        value=st.session_state[checkbox_states_key][col],
-                        key=f"{check_key_prefix}{col}",
-                    )
-                    st.session_state[checkbox_states_key][col] = checked
-                    if checked:
-                        selected_columns.append(col)
+            selected_columns, _ = checkbox_group(
+                {col: col for col in available_columns},
+                store=st.session_state.setdefault(f"checkbox_group_{plot_key}", {}),
+                select_all_label="Select All",
+                select_all_key=f"select_all_{plot_key}",
+                key_prefix=f"checkbox_{plot_key}_",
+            )
+            st.session_state.setdefault(selected_columns_key, [])
 
             # Save selected columns to session state
 
@@ -324,7 +214,7 @@ def plot_data_module():
                     color_discrete_sequence=px.colors.qualitative.Set1,
                 )
                 fig.update_layout(template="plotly_white", height=500, width=1000)
-                st.plotly_chart(fig, use_container_width=True)
+                st.plotly_chart(fig, width="stretch")
 
                 # Generate HTML for download
                 html_plot = pio.to_html(fig, full_html=True, include_plotlyjs="cdn")

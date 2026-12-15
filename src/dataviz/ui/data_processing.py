@@ -1,15 +1,19 @@
-import io
 import json
 import logging
 import os
-import zipfile
-from datetime import datetime
 
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-logging.basicConfig(level=logging.INFO)
+from dataviz.logic.loading import (
+    apply_offset_gain,
+    clean_dataframe,
+    load_file_content,
+)
+from dataviz.sample_data import build_example_files
+
+logger = logging.getLogger(__name__)
 
 
 def data_processing_module():
@@ -17,6 +21,14 @@ def data_processing_module():
     st.write(
         "Upload your CSV or Excel files—or enter a folder path—to apply transformations and visualize raw vs. processed data."
     )
+
+    # Initialize session state if not already set
+    if "uploaded_files" not in st.session_state:
+        st.session_state.uploaded_files = {}
+        st.session_state.processed_data = {}
+
+    if "config" not in st.session_state:
+        st.session_state.config = {}
 
     st.subheader("1. Upload Files")
     # File uploader for individual files
@@ -26,16 +38,14 @@ def data_processing_module():
         accept_multiple_files=True,
     )
 
+    if st.button(
+        "🧪 Load example data", help="Three synthetic signals in different formats"
+    ):
+        for name, content in build_example_files().items():
+            st.session_state.uploaded_files[name] = content
+
     # Text input for a folder path (optional)
     folder_path = st.text_input("Or enter Folder Path (Optional)", value="")
-
-    # Initialize session state if not already set
-    if "uploaded_files" not in st.session_state:
-        st.session_state.uploaded_files = {}
-        st.session_state.processed_data = {}
-
-    if "config" not in st.session_state:
-        st.session_state.config = {}
 
     # Process files uploaded manually
     if uploaded_files:
@@ -59,7 +69,7 @@ def data_processing_module():
         uploaded_files_df = pd.DataFrame(
             list(st.session_state.uploaded_files.keys()), columns=["File Name"]
         )
-        st.dataframe(uploaded_files_df, use_container_width=True)
+        st.dataframe(uploaded_files_df, width="stretch")
 
         # --- Remove multiple files section ---
         st.write("#### 🗑️ Remove Uploaded Files")
@@ -146,10 +156,9 @@ def data_processing_module():
                 st.session_state.config[file_key]["column_name"] = column_name
 
                 # 🚀 Process Data
-                processed_df = st.session_state.processed_data[file_key][
-                    "raw_df"
-                ].copy()
-                processed_df["Value"] = (processed_df["Value"] + offset) * gain
+                processed_df = apply_offset_gain(
+                    st.session_state.processed_data[file_key]["raw_df"], offset, gain
+                )
                 st.session_state.processed_data[file_key]["processed_df"] = processed_df
                 st.session_state.processed_data[file_key]["column_name"] = column_name
 
@@ -157,7 +166,7 @@ def data_processing_module():
                 with st.expander(f"📂 Raw data - {file_key}", expanded=False):
                     st.dataframe(
                         st.session_state.processed_data[file_key]["raw_df"],
-                        use_container_width=True,
+                        width="stretch",
                     )
 
                 if (
@@ -171,19 +180,12 @@ def data_processing_module():
                     with st.expander(
                         f"📂 Processed data - {column_name}", expanded=False
                     ):
-                        st.dataframe(
-                            processed_df[["Time", "Value"]], use_container_width=True
-                        )
-                        csv = (
-                            processed_df[["Time", "Value"]]
-                            .to_csv(index=False)
-                            .encode("utf-8")
-                        )
+                        st.dataframe(processed_df[["Time", "Value"]], width="stretch")
 
                     # Plot raw and processed data together
                     raw_df = st.session_state.processed_data[file_key]["raw_df"].copy()
                     raw_df["Type"] = "Raw"
-                    processed_df["Type"] = "Processed"
+                    processed_df = processed_df.assign(Type="Processed")
                     combined_plot_df = pd.concat([processed_df, raw_df])
                     combined_plot_df = combined_plot_df[["Time", "Value", "Type"]]
 
@@ -207,10 +209,10 @@ def data_processing_module():
                         autosize=True,
                         margin=dict(l=40, r=40, t=40, b=40),
                     )
-                    col2.plotly_chart(fig_combined, use_container_width=True)
+                    col2.plotly_chart(fig_combined, width="stretch")
 
             except Exception as e:
-                logging.exception(f"Failed to process {file_key}")
+                logger.exception("Failed to process %s", file_key)
                 st.error(f"⚠️ Data Processing Error {file_key}: {str(e)}")
 
     st.markdown(
@@ -280,7 +282,7 @@ def upload_config_json():
 def load_files_from_subfolders(parent_folder):
     """Recursively loads all CSV/Excel files from subfolders in the given
     folder path."""
-    for root, dirs, files in os.walk(parent_folder):
+    for root, _dirs, files in os.walk(parent_folder):
         folder_name = os.path.basename(root)
         for file in files:
             if file.lower().endswith((".csv", ".xlsx", ".xls")):
@@ -290,57 +292,3 @@ def load_files_from_subfolders(parent_folder):
                 new_file_name = f"{folder_name}_{file}"
                 if new_file_name not in st.session_state.uploaded_files:
                     st.session_state.uploaded_files[new_file_name] = content
-
-
-def load_file_content(file_key, content):
-    try:
-        if file_key.lower().endswith(".csv"):
-            return pd.read_csv(pd.io.common.BytesIO(content), sep=",")
-        else:
-            return pd.read_excel(pd.io.common.BytesIO(content))
-    except Exception as e:
-        logging.error(f"Failed to read {file_key}: {e}")
-        raise
-
-
-def clean_dataframe(df):
-    df = df[["Time", "Value"]].dropna()
-
-    if pd.api.types.is_datetime64_any_dtype(df["Time"]):
-        time_parsed = df["Time"]
-    else:
-        time_str = df["Time"].astype(str).str.replace(",", ".", regex=False)
-
-        # Try ISO format: 24-hour with milliseconds
-        time_parsed = pd.to_datetime(
-            time_str, format="%Y-%m-%d %H:%M:%S.%f", errors="coerce"
-        )
-
-        # Fallbacks
-        mask = time_parsed.isna()
-        time_parsed[mask] = pd.to_datetime(
-            time_str[mask], format="%d-%b-%Y %H:%M:%S.%f", errors="coerce"
-        )
-
-        mask = time_parsed.isna()
-        time_parsed[mask] = pd.to_datetime(
-            time_str[mask], format="%d-%b-%Y %H:%M:%S", errors="coerce"
-        )
-
-        mask = time_parsed.isna()
-        time_parsed[mask] = pd.to_datetime(
-            time_str[mask], format="%d-%b-%Y %I:%M:%S %p", errors="coerce"
-        )
-
-    df["Time"] = time_parsed
-
-    df["Value"] = (
-        df["Value"]
-        .astype(str)
-        .str.replace(r"[^\d\.-]", "", regex=True)
-        .replace("", pd.NA)
-        .dropna()
-        .astype(float)
-    )
-
-    return df.sort_values("Time").reset_index(drop=True)
