@@ -1,10 +1,13 @@
+"""Streamlit entry point: sidebar navigation between the tool's modules."""
+
 import streamlit as st
-from combine_data import combine_data_module
-from create_data import create_data_module
-from create_rte_format import rte_format_module
-from data_processing import data_processing_module
-from docs import show_documentation
-from plot_data import plot_data_module
+
+from dataviz.ui.combine_data import combine_data_module
+from dataviz.ui.create_data import create_data_module
+from dataviz.ui.create_rte_format import rte_format_module
+from dataviz.ui.data_processing import data_processing_module
+from dataviz.ui.docs import show_documentation
+from dataviz.ui.plot_data import plot_data_module
 
 MODULES = {
     "🔄 Data Processing": data_processing_module,
@@ -16,14 +19,12 @@ MODULES = {
 }
 
 
-def main():
+def main() -> None:
     st.set_page_config(page_title="DataViz", layout="wide")
     st.title("DataViz Tool")
 
     st.sidebar.header("Navigation")
-    selected_module = st.sidebar.radio("Select Module", list(MODULES.keys()))
-
-    # Call the corresponding module function
+    selected_module = st.sidebar.radio("Select Module", list(MODULES))
     MODULES[selected_module]()
 
 
